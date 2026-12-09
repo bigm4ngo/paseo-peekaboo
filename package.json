@@ -1,7 +1,7 @@
 {
   "name": "paseo-peekaboo",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -12,7 +12,10 @@
     "index.server.tsx",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "assets/",
+    "LICENSE",
+    "README.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -29,5 +32,20 @@
     "zod": "^4.4.3"
   },
   "description": "Keeps the GUI apps, browsers and xdg-open tabs an agent opens in a hidden virtual display, with a live toggle to peek at them.",
-  "type": "module"
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bigm4ngo/paseo-peekaboo.git"
+  },
+  "homepage": "https://github.com/bigm4ngo/paseo-peekaboo#readme",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "xwayland",
+    "xvfb",
+    "kde",
+    "agents",
+    "virtual-display"
+  ]
 }

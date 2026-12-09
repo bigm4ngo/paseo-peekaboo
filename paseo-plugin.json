@@ -1,9 +1,15 @@
 {
   "id": "paseo-peekaboo",
-  "media": [],
+  "name": "Peekaboo",
+  "description": "Keeps the GUI apps, browsers and xdg-open tabs an agent opens in a hidden virtual display, with a live toggle to peek at them.",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/panel.png",
+    "assets/settings.png",
+    "assets/command-center.png",
+    "assets/composer-toggle.png"
+  ],
   "requirements": {
     "paseo": ">=0.18.1"
-  },
-  "name": "Peekaboo",
-  "description": "Keeps the GUI apps, browsers and xdg-open tabs an agent opens in a hidden virtual display, with a live toggle to peek at them."
+  }
 }
