@@ -10,7 +10,7 @@ Coding agents open windows: headed Playwright runs, Electron apps, a browser tab
 
 - **Hidden by default.** Every interactive agent gets a private display. Its windows, browsers and `xdg-open` tabs open there, not on your screen.
 - **Peek any time.** Flip the composer toggle, use the panel, the Command Center or `/peekaboo` to show the display, and hide it again. The agent and its apps keep running either way.
-- **Silent while hidden.** Each display has its own silent audio output. You hear an agent's apps only while you peek at it.
+- **Silent while hidden.** An agent's apps are muted while its display is hidden, and unmuted while you peek. No extra audio devices appear in your sound settings.
 - **Throwaway browser profiles.** URLs the agent opens never land in your own browser or profile.
 - **See what's running.** The agent panel lists the apps connected to the display and takes screenshots of it.
 
@@ -20,7 +20,7 @@ Coding agents open windows: headed Playwright runs, Electron apps, a browser tab
 - Paseo 0.18.1 or later, with plugins enabled on the daemon.
 - **Default backend (Xwayland):** KDE Plasma on Wayland, and Xwayland 23.1 or later. KWin scripting hides the display's window.
 - **Xvfb backend** (any desktop): `Xvfb`, plus `x11vnc` and a VNC viewer (`vncviewer`, `krdc`, `gvncviewer` or `remmina`) to peek in a window. The panel viewer needs neither.
-- **Optional:** ImageMagick `import` for screenshots and the live panel view, `pactl` for audio isolation, and `ss` (iproute) for the app list.
+- **Optional:** ImageMagick `import` for screenshots and the live panel view, `pactl` for muting hidden displays, and `ss` (iproute) for the app list.
 
 On Fedora:
 
@@ -73,22 +73,22 @@ Under **Settings → Plugins → Peekaboo**:
 When an agent opens, Peekaboo's `agent.open.before` hook starts a display for it and adds this to the agent's environment:
 
 - `DISPLAY=:N`, plus `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `MOZ_ENABLE_WAYLAND=0`, `ELECTRON_OZONE_PLATFORM_HINT=x11` and `SDL_VIDEODRIVER=x11`. `WAYLAND_DISPLAY` points at a socket that does not exist, so toolkits fall back to X11.
-- `PULSE_SINK` and `PIPEWIRE_NODE`, set to the display's silent sink.
+- `PULSE_PROP` and `PIPEWIRE_PROPS`, which tag the apps' audio streams with the display number.
 - A shim directory at the front of `PATH`. It wraps `xdg-open`, `google-chrome`, `chromium` and `firefox` to use a throwaway profile, and leaves alone any caller that passes its own profile, such as Playwright.
 
 **Xwayland backend:** the display is a rootful Xwayland window. Before the window first appears, a KWin script minimizes it and keeps it off the taskbar, pager and task switcher. Peek un-minimizes and raises it. Hidden apps still render at full speed: `requestAnimationFrame` holds 60 fps.
 
 **Xvfb backend:** the display is fully offscreen. Peek starts `x11vnc` on localhost and opens your VNC viewer.
 
-**Audio:** each display has a null sink. Peek adds a loopback from it to your default output, and Hide removes it. Peekaboo also moves any audio stream whose process runs on one of its displays into that display's sink, so an app started without the new environment stays silent too.
+**Audio:** a `pactl subscribe` watcher mutes every tagged stream whose display is hidden, and unmutes it when you peek. The tags also set `state.restore-props=false`, so WirePlumber does not save that mute under the app's name. Without it, your own Chrome would start muted next time.
 
-**Cleanup:** archiving or closing an agent stops its display and the apps in it, removes its sinks and deletes its browser profile. So does disabling or reloading the plugin.
+**Cleanup:** archiving or closing an agent stops its display and the apps in it, and deletes its browser profile. So does disabling or reloading the plugin.
 
 ## Limitations
 
 - Linux only. The default backend needs KDE Plasma on Wayland. On other desktops, use the Xvfb backend.
 - Apps that hand work to an already running instance over D-Bus (some KDE and GNOME apps), or that open through `gio open` or `kde-open`, can still appear on your desktop. Wayland-only apps cannot start inside the display.
-- Apps that play through ALSA directly are not silenced. A new stream can be heard for a moment before it is moved.
+- Only apps started with the agent's environment are muted. Apps that play through ALSA directly are not. A new stream can be heard for a split second before it is muted.
 - Closing the Xwayland window by hand ends that display and its apps.
 - Displays accept local connections without an X authority cookie. They do not listen on TCP.
 

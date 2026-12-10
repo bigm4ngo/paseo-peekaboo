@@ -1,6 +1,6 @@
 import { execCommand, spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -20,9 +20,6 @@ interface Display {
   server: ChildProcess | null;
   vnc: ChildProcess | null;
   vncViewer: ChildProcess | null;
-  /** pactl module ids: the display's silent sink, and its loopback to the speakers while peeking. */
-  sinkModule: string | null;
-  loopModule: string | null;
   /** Serializes start/stop/show/hide so KWin script loads never interleave. */
   queue: Promise<unknown>;
 }
@@ -105,25 +102,48 @@ function portOpen(port: number) {
   });
 }
 
-export const sinkName = (n: number) => `peekaboo_${n}`;
+/** Stream property that tags an app's audio with the display it runs on. */
+const AUDIO_TAG = "peekaboo.display";
+
+/**
+ * Environment that tags every audio stream of the agent's apps. `state.restore-*=false` keeps
+ * WirePlumber from saving the mute we apply under the app's name, which would otherwise
+ * also mute the user's own copy of the same app (their Chrome, say).
+ */
+export function audioEnv(n: number): Record<string, string> {
+  return {
+    PULSE_PROP: `${AUDIO_TAG}=${n} state.restore-props=false state.restore-target=false`,
+    PIPEWIRE_PROPS: `{ ${AUDIO_TAG}=${n} state.restore-props=false state.restore-target=false }`,
+  };
+}
+
+export interface SinkInput {
+  index: number;
+  mute: boolean;
+  properties: Record<string, string>;
+}
+
+/** The mute changes that make tagged streams follow their display: muted while hidden. */
+export function muteChanges(inputs: SinkInput[], hidden: Map<number, boolean>): [number, boolean][] {
+  const changes: [number, boolean][] = [];
+  for (const input of inputs) {
+    const want = hidden.get(Number(input.properties[AUDIO_TAG]));
+    if (want !== undefined && want !== input.mute) changes.push([input.index, want]);
+  }
+  return changes;
+}
 
 async function pactl(...args: string[]) {
   return (await execCommand("pactl", args, { timeout: 5_000 })).stdout.trim();
 }
 
-/** Modules left by a previous run of the plugin (crash, daemon restart) belong to displays that are gone. */
-async function unloadStaleAudio() {
+/** Earlier versions made one null sink per display; remove any a crash or upgrade left behind. */
+async function unloadOldSinks() {
   if (!which("pactl")) return;
   const modules = await pactl("list", "short", "modules").catch(() => "");
   for (const line of modules.split("\n")) {
-    if (line.includes("peekaboo_")) await pactl("unload-module", line.split("\t")[0]).catch(() => undefined);
+    if (line.includes("sink_name=peekaboo_")) await pactl("unload-module", line.split("\t")[0]).catch(() => undefined);
   }
-}
-
-/** The X display number a process runs on, read from its environment. */
-export function displayOf(environ: string): number | null {
-  const match = /(?:^|\0)DISPLAY=:(\d+)(?:\.\d+)?(?:\0|$)/.exec(environ);
-  return match ? Number(match[1]) : null;
 }
 
 function stop(child: ChildProcess | null) {
@@ -135,18 +155,17 @@ export class DisplayManager {
   private listeners = new Set<(status: PeekabooStatus) => void>();
   private diagnostics: PeekabooStatus["diagnostics"] = [];
 
-  private audioReady = unloadStaleAudio();
   private audioWatch: ChildProcess | null = null;
   private sweepTimer: NodeJS.Timeout | null = null;
 
   constructor() {
     mkdirSync(stateDir, { recursive: true });
+    void unloadOldSinks();
     this.watchAudio();
   }
 
-  // PULSE_SINK only reaches apps started with the new env; a long-lived agent process (or an app
-  // that sets DISPLAY itself) bypasses it. So also move every stream whose process is on one of
-  // our displays, whatever its env says.
+  // No sinks of our own (they would clutter the user's sound settings): a hidden display's
+  // tagged streams are muted instead, and unmuted while the user peeks.
   private watchAudio() {
     if (!which("pactl")) return;
     const watch = spawnProcess("pactl", ["subscribe"], { stdio: "pipe" });
@@ -169,31 +188,12 @@ export class DisplayManager {
   }
 
   private async sweepAudio() {
-    const sinks = new Map<number, string>(); // display -> sink name, for displays with a silent sink
-    for (const d of this.displays.values()) if (d.sinkModule) sinks.set(d.n, sinkName(d.n));
-    if (!sinks.size) return;
-    const sinkIds = new Map<string, number>(
-      (JSON.parse(await pactl("-f", "json", "list", "short", "sinks")) as { index: number; name: string }[]).map((s) => [s.name, s.index]),
-    );
-    const inputs = JSON.parse(await pactl("-f", "json", "list", "sink-inputs")) as {
-      index: number;
-      sink: number;
-      properties: Record<string, string>;
-    }[];
-    for (const input of inputs) {
-      const pid = input.properties["application.process.id"];
-      if (!pid) continue;
-      let environ: string;
-      try {
-        environ = readFileSync(`/proc/${pid}/environ`, "latin1");
-      } catch {
-        continue; // exited, or another user's process
-      }
-      const n = displayOf(environ);
-      const target = n === null ? undefined : sinks.get(n);
-      if (target && sinkIds.get(target) !== input.sink) {
-        await pactl("move-sink-input", String(input.index), target).catch(() => undefined);
-      }
+    const hidden = new Map<number, boolean>();
+    for (const d of this.displays.values()) hidden.set(d.n, !d.visible);
+    if (!hidden.size) return;
+    const inputs = JSON.parse(await pactl("-f", "json", "list", "sink-inputs")) as SinkInput[];
+    for (const [index, mute] of muteChanges(inputs, hidden)) {
+      await pactl("set-sink-input-mute", String(index), mute ? "1" : "0").catch(() => undefined);
     }
   }
 
@@ -252,7 +252,7 @@ export class DisplayManager {
       tool("VNC viewer", "xvfb backend window viewer (dnf install tigervnc, or krdc)", VNC_VIEWERS),
       tool("import", "screenshots and the panel live view (dnf install ImageMagick)"),
       tool("Browser", "xdg-open shim (Chrome, Chromium or Firefox)", BROWSERS),
-      tool("pactl", "audio isolation: without it, apps in the display play through your speakers (dnf install pulseaudio-utils)"),
+      tool("pactl", "muting hidden displays: without it, their apps play through your speakers (dnf install pulseaudio-utils)"),
       tool("ss", "listing X clients in the panel (dnf install iproute)"),
     ];
     this.emit();
@@ -287,8 +287,6 @@ export class DisplayManager {
         server: null,
         vnc: null,
         vncViewer: null,
-        sinkModule: null,
-        loopModule: null,
         queue: Promise.resolve(),
       };
       this.displays.set(agentId, d);
@@ -303,7 +301,6 @@ export class DisplayManager {
       const xwayland = d.backend === "xwayland";
       const command = xwayland ? "Xwayland" : "Xvfb";
       if (!which(command)) throw new Error(`${command} is not installed`);
-      await this.syncAudio(d); // the silent sink must exist before any app starts
       // Hide (or show) the window before it maps, so a hidden display never flashes on screen.
       if (xwayland) await kwinSetHidden(d.n, !(d.visible && d.viewer === "window"));
       const args = xwayland
@@ -350,36 +347,13 @@ export class DisplayManager {
       stop(d.vnc),
       stop(server),
       d.backend === "xwayland" ? kwinUnload(d.n) : null,
-      ...[d.loopModule, d.sinkModule].map((m) => m && pactl("unload-module", m).catch(() => undefined)),
     ]);
     d.vnc = d.vncViewer = null;
-    d.sinkModule = d.loopModule = null;
-  }
-
-  /** Apps play into a silent sink; a loopback to the default output exists only while peeking. */
-  private async syncAudio(d: Display) {
-    await this.audioReady;
-    if (!which("pactl")) return;
-    try {
-      if (!d.sinkModule) {
-        d.sinkModule = await pactl("load-module", "module-null-sink", `sink_name=${sinkName(d.n)}`, `sink_properties=device.description=Peekaboo_display_${d.n}`);
-        this.scheduleSweep();
-      }
-      if (d.visible && !d.loopModule) {
-        d.loopModule = await pactl("load-module", "module-loopback", `source=${sinkName(d.n)}.monitor`, "latency_msec=60");
-      } else if (!d.visible && d.loopModule) {
-        const loop = d.loopModule;
-        d.loopModule = null;
-        await pactl("unload-module", loop);
-      }
-    } catch (error) {
-      console.error(`[peekaboo] audio for :${d.n}:`, error instanceof Error ? error.message : error);
-    }
   }
 
   private async applyVisible(d: Display) {
     if (d.server?.exitCode !== null) return;
-    await this.syncAudio(d);
+    this.scheduleSweep();
     const peekWindow = d.visible && d.viewer === "window";
     if (d.backend === "xwayland") return kwinSetHidden(d.n, !peekWindow);
     if (!peekWindow) {

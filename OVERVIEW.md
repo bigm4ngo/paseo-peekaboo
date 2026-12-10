@@ -4,7 +4,7 @@ Peekaboo gives each agent its own virtual X display. GUI apps, headed browsers, 
 
 When an agent opens, Peekaboo starts a display for it and launches the agent with `DISPLAY` pointing at that display. It also sets the X11 toolkit variables (`GDK_BACKEND`, `QT_QPA_PLATFORM`, `MOZ_ENABLE_WAYLAND`, `ELECTRON_OZONE_PLATFORM_HINT`) and points `WAYLAND_DISPLAY` at a socket that does not exist, so apps use X11.
 
-Sound is isolated too. Each display gets a silent PipeWire/PulseAudio sink, and the agent's `PULSE_SINK` and `PIPEWIRE_NODE` point at it. While you peek, a loopback plays that sink through your default output. When you hide the display, the loopback is removed. Peekaboo also watches new audio streams and moves any stream whose process runs on one of its displays into that display's sink, so apps launched without the new environment stay silent too.
+Sound is isolated too. The agent's `PULSE_PROP` and `PIPEWIRE_PROPS` tag every audio stream its apps open with the display they run on. Peekaboo mutes the tagged streams of a hidden display and unmutes them while you peek. It adds no audio devices, and the tags keep WirePlumber from saving the mute, so your own copy of the same app is never muted.
 
 A shim directory goes first on the agent's `PATH`. Its `xdg-open`, `google-chrome`, `chromium` and `firefox` wrappers open URLs in a throwaway browser profile inside the agent's display, never in your own browser. The agent is told that Peekaboo is active, so it can run headed tests normally.
 
@@ -27,8 +27,7 @@ With the **panel** viewer, Peek instead streams screenshots of the display into 
 
 - Peekaboo makes no network requests and sends nothing off the machine. Display screenshots go only to your Paseo app, over its existing connection to the daemon.
 - Every interactive agent on the host gets a display and the environment above. Background helper agents are left alone. Peekaboo appends a short note to each agent's system prompt saying that GUI apps run in a private display.
-- The daemon runs these local programs: `Xwayland` or `Xvfb`, `gdbus` (to load and unload KWin scripts), `pactl` (to create sinks and loopbacks and to move streams), `import` (for screenshots), `ss` (to list X clients), and, on the Xvfb backend, `x11vnc` and a VNC viewer.
-- To route audio, Peekaboo reads the `DISPLAY` variable from `/proc/<pid>/environ` of each process that starts an audio stream.
+- The daemon runs these local programs: `Xwayland` or `Xvfb`, `gdbus` (to load and unload KWin scripts), `pactl` (to mute and unmute the agents' audio streams), `import` (for screenshots), `ss` (to list X clients), and, on the Xvfb backend, `x11vnc` and a VNC viewer.
 - It writes KWin scripts, shim scripts and per-agent browser profiles under `$XDG_RUNTIME_DIR/paseo-peekaboo`. An agent's profile is deleted when its display stops.
 - Nothing is downloaded or installed at runtime.
 
@@ -46,5 +45,5 @@ With the **panel** viewer, Peek instead streams screenshots of the display into 
 - Closing the Xwayland window by hand ends that display.
 - Apps that hand work to an already running instance over D-Bus (some KDE apps), or that are opened through `gio open` or `kde-open`, can still appear on your desktop. Wayland-only apps cannot start inside the display.
 - Displays accept local connections without an X authority cookie and do not listen on TCP.
-- Apps that play through ALSA directly, without PipeWire's PulseAudio layer, are not silenced. A stream can be heard for a moment before it is moved.
+- Only apps started with the agent's environment are muted. Apps that play through ALSA directly, without PipeWire's PulseAudio layer, are not muted. A new stream can be heard for a split second before it is muted.
 - Agents that were already open before you installed Peekaboo move into a display on their next prompt.

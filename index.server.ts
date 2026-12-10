@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
-import { BROWSERS, DisplayManager, firstOf, profileDir, type Settings, sinkName } from "./server/displays";
+import { BROWSERS, DisplayManager, firstOf, profileDir, type Settings, audioEnv } from "./server/displays";
 import { binDir, writeShims } from "./server/shims";
 import {
   peekabooSettings,
@@ -44,9 +44,8 @@ export default function contribute(server: PluginServerContext) {
         MOZ_ENABLE_WAYLAND: "0",
         ELECTRON_OZONE_PLATFORM_HINT: "x11",
         SDL_VIDEODRIVER: "x11",
-        // Sound goes to the display's silent sink, and reaches the speakers only while peeking.
-        PULSE_SINK: sinkName(d.n),
-        PIPEWIRE_NODE: sinkName(d.n),
+        // Tags the apps' audio so it is muted while the display is hidden.
+        ...audioEnv(d.n),
         PATH: `${binDir}:${path}`,
         BROWSER: join(binDir, "xdg-open"),
         PEEKABOO_BROWSER: browser.replace(/^.*\//, ""),
